@@ -7,9 +7,9 @@
 | Engine | Syntax |
 |---|---|
 | PostgreSQL, MySQL | `LIMIT n` |
-| SQL Server | `SELECT TOP n ...` (or `OFFSET ... FETCH`, which needs `ORDER BY`) |
+| SQL Server | `SELECT TOP n ...`, or `ORDER BY ... OFFSET 0 ROWS FETCH NEXT n ROWS ONLY` (`FETCH` needs `ORDER BY` and `OFFSET`) |
 | Oracle | `FETCH FIRST n ROWS ONLY` (12c+), `ROWNUM` before that |
-| Standard | `FETCH FIRST n ROWS ONLY` (PostgreSQL, Oracle, SQL Server; not MySQL) |
+| Standard | `FETCH FIRST n ROWS ONLY` (PostgreSQL, Oracle; SQL Server only spells it `FETCH NEXT` after `OFFSET`; not MySQL) |
 
 ## Concatenate text (columns of ONE row)
 
@@ -24,7 +24,8 @@
 | Engine | Function |
 |---|---|
 | PostgreSQL, SQL Server (2017+) | `STRING_AGG(col, ', ')` |
-| MySQL (and SQLite) | `GROUP_CONCAT(col SEPARATOR ', ')` |
+| MySQL | `GROUP_CONCAT(col SEPARATOR ', ')` |
+| SQLite | `group_concat(col, ', ')` |
 | Oracle | `LISTAGG(col, ', ') WITHIN GROUP (ORDER BY col)` |
 
 ## Concatenate vs aggregate
