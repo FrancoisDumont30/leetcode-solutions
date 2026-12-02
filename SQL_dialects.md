@@ -23,7 +23,8 @@ Conventions: `d` is a date, `s` a string, `x` a number, `c` a condition. Version
 15. JSON basics
 16. Set operations and NULL-safe equality
 17. Data types, names and case, server-side programming
-18. Sources and caveats
+18. Comments
+19. Sources and caveats
 
 ## 1. Limit and paging
 
@@ -178,10 +179,42 @@ SELECT order_id, STRING_AGG(product, ', ') FROM order_lines GROUP BY order_id;
 | Date literal | `DATE '2026-12-01'` | `'2026-12-01'` (ISO `'20261201'` is safest) | `'2026-12-01'` | `DATE '2026-12-01'` | `'2026-12-01'` |
 
 - `CURRENT_TIMESTAMP` is the standard way to get the current time and works on all five.
-- `DATEDIFF` argument order is opposite on SQL Server (`start, end`) and MySQL (`end, start`). SQL Server `DATEDIFF` counts unit boundaries crossed, not full units: `DATEDIFF(year, '2026-12-31', '2027-01-01')` is 1.
+- `DATEDIFF` does not mean the same thing on every engine, and two engines do not have it at all. See "DATEDIFF across engines" below.
 - Oracle `DATE` also stores the time. `SYSDATE` is the server's time, `CURRENT_DATE` is the session time zone.
 - Format codes differ: `YYYY-MM-DD HH24:MI:SS` (PostgreSQL, Oracle), `yyyy-MM-dd HH:mm:ss` (SQL Server `FORMAT`), `%Y-%m-%d %H:%i:%s` (MySQL), `%Y-%m-%d %H:%M:%S` (SQLite). Same letter, different meaning: MySQL `%i` is minutes, `%m` is month.
 - SQLite has no date type: dates are text, numbers or Julian days, and the `date()`, `datetime()`, `strftime()` functions work on ISO text.
+
+### DATEDIFF across engines
+
+| Engine | What exists | Arguments | What it counts |
+|---|---|---|---|
+| PostgreSQL | no `DATEDIFF` (tested: function does not exist) | `d2 - d1` | `date - date` is an integer number of days. `timestamp - timestamp` is an `interval`. |
+| MySQL | `DATEDIFF(end, start)` and `TIMESTAMPDIFF(unit, start, end)` | `DATEDIFF` takes exactly 2 arguments (tested: `DATEDIFF(day, a, b)` is error 1582) | `DATEDIFF`: whole calendar days, the time part is ignored. `TIMESTAMPDIFF`: complete units, truncated. |
+| SQL Server | `DATEDIFF(unit, start, end)`, `DATEDIFF_BIG` | 3 arguments, start first | Number of unit boundaries crossed, not complete units. Returns `int`. |
+| Oracle | no `DATEDIFF` | `d2 - d1` | `DATE - DATE` is a number of days with a fraction (a `DATE` has a time). `TIMESTAMP - TIMESTAMP` is an `INTERVAL DAY TO SECOND`. |
+| SQLite | no `DATEDIFF` (tested: no such function) | `julianday(d2) - julianday(d1)` | Fractional days. |
+
+Same pair, different answers. Start `'2026-12-02 23:59:59'`, end `'2026-12-03 00:00:01'` (2 seconds apart, one midnight crossed):
+
+| Expression | Result | Tested |
+|---|---|---|
+| MySQL `DATEDIFF(end, start)` | 1 | yes |
+| MySQL `TIMESTAMPDIFF(DAY, start, end)` | 0 | yes |
+| SQL Server `DATEDIFF(day, start, end)` | 1 (one midnight boundary) | no, from docs |
+| PostgreSQL `EXTRACT(DAY FROM end - start)` | 0 | yes |
+| PostgreSQL `end::date - start::date` | 1 | yes (same cast rule as MySQL `DATEDIFF`) |
+| SQLite `julianday(end) - julianday(start)` | 0.0000231 | yes |
+| Oracle `end - start` | 0.0000231 | no, from docs |
+
+More behaviours that differ:
+
+- Argument order: MySQL `DATEDIFF(end, start)`, SQL Server `DATEDIFF(unit, start, end)`. Swapping them flips the sign. MySQL: `DATEDIFF('2026-12-31', '2027-01-01')` is -1 (tested).
+- Boundaries versus full units. SQL Server `DATEDIFF(year, '2026-12-31', '2027-01-01')` is 1 (a year boundary is crossed). MySQL `TIMESTAMPDIFF(YEAR, '2026-12-31', '2027-01-01')` is 0, and `TIMESTAMPDIFF(MONTH, '2026-01-31', '2026-02-28')` is 0 (both tested).
+- Time of day: MySQL `DATEDIFF('2026-12-02 23:59:59', '2026-12-02 00:00:00')` is 0 (tested). SQL Server `DATEDIFF(day, ...)` also only counts midnights crossed, and `DATEDIFF(week, ...)` counts Sundays crossed whatever `SET DATEFIRST` says (docs).
+- Invalid input: MySQL returns NULL for `DATEDIFF('2026-13-45', '2026-12-01')` (tested, with a warning). PostgreSQL and SQL Server raise an error.
+- Result type and range: SQL Server returns `int` and raises an overflow error for large minute, second or finer differences; use `DATEDIFF_BIG` (docs).
+- PostgreSQL `AGE(d2, d1)` returns years, months and days, not a count: `AGE(DATE '2027-03-15', DATE '2026-01-31')` is `1 year 1 mon 15 days` (tested).
+- Portable whole-day difference: cast both sides to `date`, then use the engine's own form (`d2::date - d1::date`, `DATEDIFF(d2, d1)`, `DATEDIFF(day, d1, d2)`, `TRUNC(d2) - TRUNC(d1)`, `CAST(julianday(date(d2)) - julianday(date(d1)) AS INTEGER)`).
 
 ## 8. Casting
 
@@ -367,7 +400,26 @@ SQLite has dynamic typing: a column type is only an affinity (`INTEGER`, `REAL`,
 | Procedural language | PL/pgSQL | T-SQL | stored procedures (more limited) | PL/SQL |
 | Variable | `DECLARE v int;` in a block | `DECLARE @v int;` | `DECLARE v INT;` / `SET @v = 1;` | `v NUMBER;` in `DECLARE` |
 
-## 18. Sources and caveats
+## 18. Comments
+
+| Engine | Line comment | Block comment | Nested block comments | Also |
+|---|---|---|---|---|
+| PostgreSQL | `-- text` (no space needed after `--`) | `/* ... */` | yes: `/* a /* b */ c */` is one comment | `#` is not a comment (syntax error) |
+| MySQL | `-- text` (a space, tab or control character is required after `--`), `# text` | `/* ... */` | no: the comment ends at the first `*/` | `/*! ... */` is executed by MySQL and ignored elsewhere; `/*!80000 ... */` runs only on 8.0.0+; `/*+ ... */` optimizer hints |
+| SQL Server | `-- text` | `/* ... */` | yes | `#` starts a temporary table name, not a comment |
+| Oracle | `-- text` | `/* ... */` | no (docs list none) | `/*+ ... */` and `--+ ...` are optimizer hints, not plain comments |
+| SQLite | `-- text` | `/* ... */` | no: the comment ends at the first `*/` | `#` is a syntax error; `/*! ... */` is a plain comment |
+
+Tested on PostgreSQL 16.2, MySQL 8.0.36 and SQLite 3.37.2. SQL Server and Oracle come from the vendor docs and were not run.
+
+- `--` without a space is the main trap. `SELECT 1--1` returns 1 on PostgreSQL and SQLite (comment), and 2 on MySQL (`1 - (-1)`).
+- `#` works only on MySQL. It is a syntax error on SQLite and PostgreSQL.
+- Nested comments: `/* a /* b */ c */` is fine on PostgreSQL and SQL Server. On MySQL and SQLite the comment stops at the first `*/`, so ` c */` is read as SQL and fails. On PostgreSQL, the same text with a missing closing `*/` fails with "unterminated /* comment".
+- MySQL `/*! ... */` is code, not a comment: `SELECT /*! 5 + */ 1` returns 6 on MySQL, and 1 where it is a plain comment. `/*!99999 ... */` is skipped on a server older than version 99999.
+- Portable choice: `-- ` with a space after the dashes for a line comment, and a non-nested `/* ... */` for a block. Both work on all five engines.
+- Comments that change behaviour: hints (`/*+ ... */` on Oracle and MySQL) and the MySQL `/*! ... */` form. Do not strip them blindly.
+
+## 19. Sources and caveats
 
 - https://sqlly.app/fr/sql-functions
 - https://sqlly.app/fr/sql-dialects
@@ -378,6 +430,10 @@ SQLite has dynamic typing: a column type is only an affinity (`INTEGER`, `REAL`,
 - https://dev.mysql.com/doc/refman/8.0/en/functions.html
 - https://learn.microsoft.com/en-us/sql/t-sql/functions/functions
 - https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Functions.html
+- https://learn.microsoft.com/en-us/sql/t-sql/functions/datediff-transact-sql
+- https://learn.microsoft.com/en-us/sql/t-sql/language-elements/slash-star-comment-transact-sql
+- https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Comments.html
 - https://www.sqlite.org/lang_corefunc.html, https://www.sqlite.org/lang_datefunc.html, https://www.sqlite.org/lang_upsert.html
 
-How this file was checked: the PostgreSQL 16.2 and SQLite 3.37.2 snippets (modulo, integer division, `iif`, `GREATEST`, string functions, dates, casts, recursive CTE, upsert, `RETURNING`, update with join, top-N, `FILTER`, windows, JSON, set operations) were executed. SQLite 3.37 has no `->>` and no `concat_ws`, which matches the version numbers given (3.38 and 3.44). SQL Server, MySQL and Oracle entries were checked against vendor documentation or the reference sites above but not run. Points to double check on your version: SQL Server 2025 regex functions, Oracle `EXCEPT` (21c), `REVERSE` on Oracle (undocumented), `CONCAT` NULL behaviour, MySQL `CAST(x AS INT)` wording, the SQLite math functions build option, and the PostgreSQL `IS JSON` (16+) and `REGEXP_COUNT` (15+) version numbers.
+How this file was checked: the comment syntax and `DATEDIFF` sections were run on PostgreSQL 16.2, MySQL 8.0.36 and SQLite 3.37.2 (items marked "tested"); the SQL Server and Oracle parts of those two sections are from vendor docs and were not run. The other PostgreSQL 16.2 and SQLite 3.37.2 snippets (modulo, integer division, `iif`, `GREATEST`, string functions, dates, casts, recursive CTE, upsert, `RETURNING`, update with join, top-N, `FILTER`, windows, JSON, set operations) were executed. SQLite 3.37 has no `->>` and no `concat_ws`, which matches the version numbers given (3.38 and 3.44). SQL Server, MySQL and Oracle entries were checked against vendor documentation or the reference sites above but not run. Points to double check on your version: SQL Server 2025 regex functions, Oracle `EXCEPT` (21c), `REVERSE` on Oracle (undocumented), `CONCAT` NULL behaviour, MySQL `CAST(x AS INT)` wording, the SQLite math functions build option, and the PostgreSQL `IS JSON` (16+) and `REGEXP_COUNT` (15+) version numbers.
+
